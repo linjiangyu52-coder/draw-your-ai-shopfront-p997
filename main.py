@@ -1,52 +1,63 @@
 #!/usr/bin/env python3
-"""Entry program: write the shopfront picture to /output/entry.png.
+"""Entry point for "RAIN BY THE CAN, No. 12".
 
-'RAIN BY THE CAN, No. 12' is drawn by draw_shop.py (kept in this
-repository, Pillow, rendered at 3x and downscaled) and committed as
-entry.png at exactly 600x800. This program copies that picture to the
-output path the harness reads, checking first that the source is a whole
-PNG within the size gate so a corrupt checkout fails loudly instead of
-submitting a broken image.
+Copies the shopfront picture drawn by draw_shop.py (entry.png, next to
+this file) to /output/entry.png. The destination can be overridden with
+the ENTRY_OUTPUT environment variable (used for local testing).
+
+Before copying, the picture is validated: it must be a real PNG
+(magic bytes), non-trivial in size, and exactly 600x800 pixels.
 """
 import os
 import shutil
 import struct
 import sys
-from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-MAX_BYTES = 1_048_576
+EXPECTED_WIDTH = 600
+EXPECTED_HEIGHT = 800
+MIN_BYTES = 10_000
 
 
-def find_picture() -> Path:
-    for candidate in (HERE / "entry.png", Path.cwd() / "entry.png"):
-        if candidate.is_file():
-            return candidate
-    raise FileNotFoundError("entry.png not found next to main.py or in cwd")
-
-
-def check_png(path: Path) -> tuple[int, int]:
-    data = path.read_bytes()
+def validate_png(path: str) -> tuple[int, int, int]:
+    """Return (width, height, size_bytes) or raise ValueError."""
+    with open(path, "rb") as fh:
+        data = fh.read()
+    size = len(data)
+    if size < MIN_BYTES:
+        raise ValueError(f"{path} is only {size} bytes; expected a real drawing")
     if not data.startswith(PNG_MAGIC):
-        raise ValueError(f"{path} is not a PNG")
-    if len(data) > MAX_BYTES:
-        raise ValueError(f"{path} is {len(data)} bytes, over the 1 MiB gate")
-    width, height = struct.unpack(">II", data[16:24])   # IHDR dimensions
-    if (width, height) != (600, 800):
-        raise ValueError(f"{path} is {width}x{height}, expected 600x800")
-    return width, height
+        raise ValueError(f"{path} does not start with the PNG magic bytes")
+    # IHDR is the first chunk: 8 magic + 4 length + 4 type, then
+    # width and height as big-endian uint32.
+    if data[12:16] != b"IHDR":
+        raise ValueError(f"{path} has no IHDR chunk where one belongs")
+    width, height = struct.unpack(">II", data[16:24])
+    if (width, height) != (EXPECTED_WIDTH, EXPECTED_HEIGHT):
+        raise ValueError(
+            f"{path} is {width}x{height}; expected "
+            f"{EXPECTED_WIDTH}x{EXPECTED_HEIGHT}"
+        )
+    return width, height, size
 
 
 def main() -> int:
-    source = find_picture()
-    width, height = check_png(source)
-    out = Path(os.environ.get("ENTRY_OUTPUT", "/output/entry.png"))
-    out.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source, out)
-    print(f"wrote {out} ({width}x{height}, {out.stat().st_size} bytes)")
+    here = os.path.dirname(os.path.abspath(__file__))
+    source = os.path.join(here, "entry.png")
+    destination = os.environ.get("ENTRY_OUTPUT", "/output/entry.png")
+    try:
+        width, height, size = validate_png(source)
+    except (OSError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    dest_dir = os.path.dirname(os.path.abspath(destination))
+    os.makedirs(dest_dir, exist_ok=True)
+    shutil.copyfile(source, destination)
+    # Re-validate the copy so a truncated write cannot pass silently.
+    validate_png(destination)
+    print(f"wrote {destination} ({width}x{height}, {size} bytes)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    raise SystemExit(main())
